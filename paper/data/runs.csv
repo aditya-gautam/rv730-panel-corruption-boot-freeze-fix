@@ -9,4 +9,5 @@ C5,C3 + dpm=0 + touchpad gate,fixed,fast,0,30
 C6r,deferred link PM + gate (recorder),fixed,fast,0,30
 C6,C6 + forced display changes,fixed,fast,0,30
 C7,shipped (KASLR on) + forced display changes,fixed,fast,0,30
+C7r,shipped on clean reinstall (manual reboots),fixed,fast,0,30
 U,stock Ubuntu,before,fast,5,6
