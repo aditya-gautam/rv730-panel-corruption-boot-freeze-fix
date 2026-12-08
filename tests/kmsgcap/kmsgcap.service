@@ -1,0 +1,10 @@
+[Unit]
+Description=stream kernel log + heartbeat to disk with O_DSYNC (hard-hang capture)
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+ConditionKernelCommandLine=tracecap
+[Service]
+ExecStart=/usr/local/sbin/kmsgcap.py
+[Install]
+WantedBy=sysinit.target

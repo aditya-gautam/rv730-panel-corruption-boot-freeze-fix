@@ -1,0 +1,11 @@
+[Unit]
+Description=Boot-loop harness (count clean boots to greeter, then reboot)
+ConditionPathExists=/var/lib/bootloop/enabled
+After=display-manager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/bootloop.sh
+
+[Install]
+WantedBy=graphical.target

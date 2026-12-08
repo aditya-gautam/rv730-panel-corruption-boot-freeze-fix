@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply deferred radeon PCIe link power management after the login screen is up
+After=display-manager.service
+ConditionPathExists=/sys/module/radeon/parameters/linkpm_now
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/radeon-linkpm-late.sh
+
+[Install]
+WantedBy=graphical.target

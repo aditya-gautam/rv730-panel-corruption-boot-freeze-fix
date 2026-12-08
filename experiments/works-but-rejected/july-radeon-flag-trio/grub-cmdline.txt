@@ -1,0 +1,4 @@
+# /etc/default/grub, July "STABLE" daily (radeon loaded early from the initramfs)
+GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet radeon.aspm=0 radeon.pcie_gen2=0"
+# most conservative variant ("SAFE all-3"):
+# GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet radeon.aspm=0 radeon.dpm=0 radeon.pcie_gen2=0"

@@ -1,0 +1,231 @@
+diff -ruN a/drivers/gpu/drm/radeon/atom.c b/drivers/gpu/drm/radeon/atom.c
+--- a/drivers/gpu/drm/radeon/atom.c
++++ b/drivers/gpu/drm/radeon/atom.c
+@@ -39,6 +39,33 @@
+ #include "atom-bits.h"
+ #include "radeon.h"
+ 
++/* radeon-lvds-ssfix: flightrec: AtomBIOS breadcrumbs for the persistent trace, default off */
++#include <asm/msr.h>
++#include <linux/trace.h>
++#include <linux/kernel.h>
++static bool atom_trace;
++module_param(atom_trace, bool, 0644);
++MODULE_PARM_DESC(atom_trace, "trace_printk every AtomBIOS table entry/exit and DELAY with MSR_SMI_COUNT (0 = off)");
++static inline unsigned long long fr_smi(void)
++{ u64 v = 0; if (rdmsrq_safe(MSR_SMI_COUNT, &v)) return ~0ULL; return v; }
++/* plain-text records: trace_printk stores a pointer to a format string inside this module, which is
++ * at a different address after the reboot, so the previous boot's records would not decode */
++static __printf(1, 2) void fr_log(const char *fmt, ...)
++{ char b[96]; va_list a; va_start(a, fmt); vscnprintf(b, sizeof(b), fmt, a); va_end(a); __trace_puts(_THIS_IP_, b); }
++
++/* radeon-lvds-ssfix: atom-settle: test knobs, both default to no-op */
++static unsigned int atom_settle_us;
++module_param(atom_settle_us, uint, 0644);
++MODULE_PARM_DESC(atom_settle_us, "sleep this many us after every top-level AtomBIOS table (0 = off)");
++static unsigned int atom_delay_scale = 1;
++module_param(atom_delay_scale, uint, 0644);
++MODULE_PARM_DESC(atom_delay_scale, "multiply AtomBIOS in-table DELAY opcodes by this (1 = off)");
++static atomic_t atom_calls_cnt = ATOMIC_INIT(0);
++static int atom_calls_get(char *buf, const struct kernel_param *kp)
++{ return sysfs_emit(buf, "%d\n", atomic_read(&atom_calls_cnt)); }
++static const struct kernel_param_ops atom_calls_ops = { .get = atom_calls_get };
++module_param_cb(atom_calls, &atom_calls_ops, NULL, 0444);
++
+ #define ATOM_COND_ABOVE		0
+ #define ATOM_COND_ABOVEOREQUAL	1
+ #define ATOM_COND_ALWAYS	2
+@@ -674,12 +701,17 @@
+ {
+ 	unsigned count = U8((*ptr)++);
+ 	SDEBUG("   count: %d\n", count);
++	count *= atom_delay_scale ? atom_delay_scale : 1;	/* radeon-lvds-ssfix: atom-settle */
++	if (atom_trace)	/* radeon-lvds-ssfix: flightrec */
++		fr_log("AD+ %u%s smi=%llu\n", count, arg == ATOM_UNIT_MICROSEC ? "us" : "ms", fr_smi());
+ 	if (arg == ATOM_UNIT_MICROSEC)
+ 		udelay(count);
+ 	else if (!drm_can_sleep())
+ 		mdelay(count);
+ 	else
+ 		msleep(count);
++	if (atom_trace)
++		fr_log("AD- smi=%llu\n", fr_smi());
+ }
+ 
+ static void atom_op_div(atom_exec_context *ctx, int *ptr, int arg)
+@@ -1182,6 +1214,8 @@
+ 	ws = CU8(base + ATOM_CT_WS_PTR);
+ 	ps = CU8(base + ATOM_CT_PS_PTR) & ATOM_CT_PS_MASK;
+ 	ptr = base + ATOM_CT_CODE_PTR;
++	if (atom_trace)	/* radeon-lvds-ssfix: flightrec */
++		fr_log("AT> %d smi=%llu\n", index, fr_smi());
+ 
+ 	SDEBUG(">> execute %04X (len %d, WS %d, PS %d)\n", base, len, ws, ps);
+ 
+@@ -1227,6 +1261,8 @@
+ 	SDEBUG("<<\n");
+ 
+ free:
++	if (atom_trace)	/* radeon-lvds-ssfix: flightrec */
++		fr_log("AT< %d r=%d smi=%llu\n", index, ret, fr_smi());
+ 	kfree(ectx.ws);
+ 	return ret;
+ }
+@@ -1249,6 +1285,9 @@
+ 	ctx->divmul[1] = 0;
+ 	r = atom_execute_table_locked(ctx, index, params, params_size);
+ 	mutex_unlock(&ctx->mutex);
++	atomic_inc(&atom_calls_cnt);
++	if (atom_settle_us)	/* radeon-lvds-ssfix: atom-settle: let the hardware settle before the next step */
++		usleep_range(atom_settle_us, atom_settle_us + atom_settle_us / 4 + 10);
+ 	return r;
+ }
+ 
+diff -ruN a/drivers/gpu/drm/radeon/atombios_encoders.c b/drivers/gpu/drm/radeon/atombios_encoders.c
+--- a/drivers/gpu/drm/radeon/atombios_encoders.c
++++ b/drivers/gpu/drm/radeon/atombios_encoders.c
+@@ -229,7 +229,9 @@
+ 	props.type = BACKLIGHT_RAW;
+ 	snprintf(bl_name, sizeof(bl_name),
+ 		 "radeon_bl%d", dev->primary->index);
+-	bd = backlight_device_register(bl_name, drm_connector->kdev,
++	/* radeon-lvds-ssfix: bl-parent: connector kdev is still NULL here (connector not yet in sysfs);
++	 * fall back to the GPU's PCI device so the backlight is not a parentless virtual device */
++	bd = backlight_device_register(bl_name, drm_connector->kdev ? drm_connector->kdev : dev->dev,
+ 				       pdata, &radeon_atom_backlight_ops, &props);
+ 	if (IS_ERR(bd)) {
+ 		DRM_ERROR("Backlight registration failed\n");
+diff -ruN a/drivers/gpu/drm/radeon/radeon_atombios.c b/drivers/gpu/drm/radeon/radeon_atombios.c
+--- a/drivers/gpu/drm/radeon/radeon_atombios.c
++++ b/drivers/gpu/drm/radeon/radeon_atombios.c
+@@ -1386,6 +1386,22 @@
+ 	uint8_t frev, crev;
+ 	int i, num_indices;
+ 
++	/* BEGIN: radeon-lvds-ssfix
++	 * Panel-swap workaround: VBIOS PPLL_SS_Info entries with id < 0xF0 are
++	 * LVDS-style (DP uses 0xF1+ per ATOM_DP_SS_ID*).  These were tuned for the
++	 * originally-shipped panel and apply incompatible SSC modulation to
++	 * replacement panels with different input PLL characteristics.
++	 * Empirical testing on a Dell Studio XPS 1645 with a swapped LVDS panel
++	 * confirmed that even reducing the percentage to 0.50% center spread does
++	 * not help; the auxiliary modulation parameters are also panel-specific.
++	 * Skip SS lookup for LVDS IDs entirely.  DP IDs (>= 0xF0) are GPU-specific
++	 * and unaffected.
++	 * https://github.com/aditya-gautam/rv730-panel-corruption-boot-freeze-fix
++	 * END: radeon-lvds-ssfix
++	 */
++	if (id < 0xF0)
++		return false;
++
+ 	memset(ss, 0, sizeof(struct radeon_atom_ss));
+ 	if (atom_parse_data_header(mode_info->atom_context, index, &size,
+ 				   &frev, &crev, &data_offset)) {
+diff -ruN a/drivers/gpu/drm/radeon/radeon_connectors.c b/drivers/gpu/drm/radeon/radeon_connectors.c
+--- a/drivers/gpu/drm/radeon/radeon_connectors.c
++++ b/drivers/gpu/drm/radeon/radeon_connectors.c
+@@ -1688,6 +1688,11 @@
+ 				ret = encoder_funcs->detect(encoder, connector);
+ 			}
+ 		}
++	} else if (!radeon_hpd_sense(rdev, radeon_connector->hpd.hpd)) {
++		/* radeon-lvds-ssfix: empty-DP-no-AUX: HPD low = nothing plugged in. Report disconnected
++		 * WITHOUT any AUX traffic (sink-type query, DPCD retries); on this
++		 * PM55/RV730 the failing AUX barrage can wedge the platform at boot. */
++		ret = connector_status_disconnected;
+ 	} else {
+ 		radeon_dig_connector->dp_sink_type = radeon_dp_getsinktype(radeon_connector);
+ 		if (radeon_hpd_sense(rdev, radeon_connector->hpd.hpd)) {
+@@ -1709,7 +1714,9 @@
+ 	radeon_connector_update_scratch_regs(connector, ret);
+ 
+ 	if ((radeon_audio != 0) && encoder) {
+-		radeon_connector_get_edid(connector);
++		/* radeon-lvds-ssfix: empty-DP-no-AUX: no EDID-over-AUX on a disconnected connector */
++		if (ret == connector_status_connected)
++			radeon_connector_get_edid(connector);
+ 		radeon_audio_detect(connector, encoder, ret);
+ 	}
+ 
+diff -ruN a/drivers/gpu/drm/radeon/rv770_dpm.c b/drivers/gpu/drm/radeon/rv770_dpm.c
+--- a/drivers/gpu/drm/radeon/rv770_dpm.c
++++ b/drivers/gpu/drm/radeon/rv770_dpm.c
+@@ -33,6 +33,11 @@
+ #include "evergreen.h"
+ #include <linux/seq_file.h>
+ 
++/* radeon-lvds-ssfix: linkpm-defer: declared at the top because rv770_dpm_enable() uses it */
++static bool defer_linkpm;
++module_param(defer_linkpm, bool, 0444);
++MODULE_PARM_DESC(defer_linkpm, "hold GPU-side ASPM (L0s/L1/PLL-off-in-L1) and DPM dynamic PCIe gen2 off at init; enable via linkpm_now=1");
++
+ #define MC_CG_ARB_FREQ_F0           0x0a
+ #define MC_CG_ARB_FREQ_F1           0x0b
+ #define MC_CG_ARB_FREQ_F2           0x0c
+@@ -1942,7 +1947,7 @@
+ 	rv770_enable_display_gap(rdev);
+ 	rv770_program_vc(rdev);
+ 
+-	if (pi->dynamic_pcie_gen2)
++	if (pi->dynamic_pcie_gen2 && !defer_linkpm)	/* radeon-lvds-ssfix: linkpm-defer */
+ 		rv770_enable_dynamic_pcie_gen2(rdev, true);
+ 
+ 	ret = rv770_upload_firmware(rdev);
+@@ -2093,6 +2098,45 @@
+ }
+ #endif
+ 
++/* radeon-lvds-ssfix: linkpm-defer: hold GPU link power management back during boot, apply it later on request */
++static struct radeon_device *fr_linkpm_rdev;
++static bool fr_linkpm_pending;
++static int fr_linkpm_now_set(const char *val, const struct kernel_param *kp)
++{
++	struct radeon_device *rdev = fr_linkpm_rdev;
++	struct rv7xx_power_info *pi;
++	bool v;
++	int r = kstrtobool(val, &v);
++
++	if (r)
++		return r;
++	if (!v || !rdev || !fr_linkpm_pending)
++		return 0;
++	pi = rv770_get_pi(rdev);
++	mutex_lock(&rdev->pm.mutex);
++	if (radeon_aspm != 0) {
++		if (rdev->pm.dpm.platform_caps & ATOM_PP_PLATFORM_CAP_ASPM_L0s)
++			rv770_enable_l0s(rdev);
++		if (rdev->pm.dpm.platform_caps & ATOM_PP_PLATFORM_CAP_ASPM_L1)
++			rv770_enable_l1(rdev);
++		if (rdev->pm.dpm.platform_caps & ATOM_PP_PLATFORM_CAP_TURNOFFPLL_ASPML1)
++			rv770_enable_pll_sleep_in_l1(rdev);
++	}
++	if (pi->dynamic_pcie_gen2)
++		rv770_enable_dynamic_pcie_gen2(rdev, true);
++	fr_linkpm_pending = false;
++	mutex_unlock(&rdev->pm.mutex);
++	DRM_INFO("radeon-lvds-ssfix: deferred link power management now enabled\n");
++	return 0;
++}
++static int fr_linkpm_now_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "%d\n", fr_linkpm_pending ? 0 : 1);
++}
++static const struct kernel_param_ops fr_linkpm_now_ops = { .set = fr_linkpm_now_set, .get = fr_linkpm_now_get };
++module_param_cb(linkpm_now, &fr_linkpm_now_ops, NULL, 0644);
++MODULE_PARM_DESC(linkpm_now, "write 1 to apply deferred GPU link power management (reads 1 once applied)");
++
+ void rv770_dpm_setup_asic(struct radeon_device *rdev)
+ {
+ 	struct rv7xx_power_info *pi = rv770_get_pi(rdev);
+@@ -2106,7 +2150,10 @@
+ 
+ 	rv770_enable_acpi_pm(rdev);
+ 
+-	if (radeon_aspm != 0) {
++	if (defer_linkpm) {	/* radeon-lvds-ssfix: linkpm-defer: applied later via linkpm_now */
++		fr_linkpm_rdev = rdev;
++		fr_linkpm_pending = true;
++	} else if (radeon_aspm != 0) {
+ 		if (rdev->pm.dpm.platform_caps & ATOM_PP_PLATFORM_CAP_ASPM_L0s)
+ 			rv770_enable_l0s(rdev);
+ 		if (rdev->pm.dpm.platform_caps & ATOM_PP_PLATFORM_CAP_ASPM_L1)

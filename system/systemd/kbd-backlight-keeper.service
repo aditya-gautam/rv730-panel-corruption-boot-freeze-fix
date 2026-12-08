@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the keyboard backlight on (re-apply after display wake)
+After=display-manager.service radeon-linkpm-late.service
+ConditionPathExists=/sys/class/leds/dell::kbd_backlight
+
+[Service]
+ExecStart=/usr/local/sbin/kbd-backlight-keeper.sh
+Restart=on-failure
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,264 @@
+% Technical report: panel corruption and boot freezes on the Dell Studio XPS 1645 under Arch Linux.
+% Build:  cd paper && python3 figsrc/make_figs.py && latexmk -pdf report.tex
+% Needs TeX Live with oup-authoring-template, booktabs, lineno, titlesec, fancyhdr, eso-pic, float.
+\documentclass[contemporary,large,nocrop]{oup-authoring-template}
+\crop[off]
+\usepackage{graphicx,booktabs,array,amsmath,amssymb}
+\usepackage{float}      % [H]: every float is set exactly where it is first discussed
+\usepackage{fancyhdr}
+\usepackage{eso-pic}
+\usepackage{titlesec}
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection}{0.6em}{}[]
+\titleformat{\subsection}{\normalfont\bfseries}{\thesubsection}{0.5em}{}[]
+\usepackage{hyperref}
+\hypersetup{hidelinks,bookmarksnumbered,bookmarksopen,pdftitle={Panel corruption and boot freezes with the Radeon RV730 under Linux},pdfauthor={aditya-gautam}}
+\usepackage{xcolor}
+\usepackage[mathlines,left]{lineno}
+\definecolor{lngray}{gray}{0.6}
+\renewcommand\linenumberfont{\normalfont\tiny\sffamily\color{lngray}}
+\setlength\linenumbersep{9pt}
+\setlength\columnsep{32pt}
+\setlength\emergencystretch{1.5em}  % avoids overfull lines in narrow columns without visible spacing changes
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\runin}[1]{\medskip\noindent\textit{#1:}\enspace}
+\newcommand{\rate}[2]{#1\,\%\ ($n=#2$)}            % failure rate with its number of boots
+\newcommand{\repo}{github.com/aditya-gautam/rv730-panel-corruption-boot-freeze-fix}
+\newcommand{\status}{Preprint}
+\newcommand{\pubdate}{7 December 2026}
+% Spine: two lines set vertically in the left margin. Line 1: repository. Line 2: status and date
+% (remove \status for the final version).
+\AddToShipoutPictureBG{\AtPageLowerLeft{\raisebox{0.5\paperheight}{\rlap{\hspace{-20pt}\rotatebox{90}{\makebox[0pt][c]{%
+  \footnotesize\ttfamily\color{black}\shortstack{\repo\\[2pt]\status\ \textperiodcentered\ \pubdate}}}}}}}
+\journaltitle{}\pubyear{}\volume{}\issue{}\firstpage{1}
+\makeatletter
+\def\@journaltitle{}\def\@vol{}\def\@issue{}\def\@pubyear{}\def\@copyrightyear{}\def\@history{}%
+\def\ps@opening{\def\@oddhead{}\def\@evenhead{}%
+  \def\@oddfoot{\footnotesize\itshape\status\hfill\upshape\thepage}\let\@evenfoot\@oddfoot}%
+\def\ps@plain{\def\@oddhead{}\def\@evenhead{}%
+  \def\@oddfoot{\hfill\footnotesize\upshape\thepage\hfill}\let\@evenfoot\@oddfoot}%
+\makeatother
+
+\begin{document}
+% Superscript citations [n], so a reference can never be mistaken for an equation number (n).
+\makeatletter\renewcommand\@cite[2]{\textsuperscript{[#1]}}\renewcommand\@biblabel[1]{[#1]\hspace{0.4em}}\makeatother
+
+\title[Radeon RV730 under Linux]{Panel Corruption and Boot Freezes with the Radeon RV730 under Linux}
+\author{}
+\abstract{\normalfont\sffamily\mdseries
+An AMD Mobility Radeon HD~4670 (RV730) graphics processor, driven by the Linux \code{radeon} driver in a Dell Studio XPS~1645 laptop under Arch Linux, exhibited two faults that were absent under Windows: corruption of the internal display after its panel was replaced, and intermittent freezes of the whole system during boot. Neither fault produced diagnostic output that identified its cause, and the freeze occurred in only a fraction of boots. This report traces both faults to their causes. Candidate mechanisms were identified from driver source code, firmware tables and boot-time instrumentation, stated as hypotheses, and tested by intervention under a fixed experimental design of repeated, unattended boots, with failure rates reported with exact confidence intervals. The display fault is removed deterministically. The boot-freeze rate is reduced from \rate{12}{34} to \rate{0}{150} (95\,\% upper bound 2.0\,\%) at the most demanding boot timing, without disabling any hardware or power-management feature.}
+\keywords{Radeon RV730; Mobility Radeon HD 4670; radeon driver; Linux; spread spectrum; LVDS; AtomBIOS; DPM; PCIe; boot reliability}
+\makeatletter\g@addto@macro\@abstract{\par}\makeatother
+\maketitle
+
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[C]{\footnotesize\itshape Radeon RV730 under Linux}
+\fancyfoot[L]{\footnotesize\itshape\status\ \textperiodcentered\ \repo}
+\fancyfoot[R]{\footnotesize\upshape\thepage}
+\renewcommand{\headrulewidth}{0.3pt}\renewcommand{\footrulewidth}{0pt}
+\raggedbottom
+\setlength\intextsep{8pt plus 2pt minus 2pt}
+
+{\centering\normalfont\rmfamily\mdseries{\large aditya-gautam\par}\vspace{2pt}{\normalsize \status\ \textperiodcentered\ \pubdate\par}}
+\vspace{7pt}
+\linenumbers
+
+\section{Introduction}
+\begin{figure*}[t]\centering
+\includegraphics[width=0.32\textwidth]{figs/glitch-console.jpg}\hfill
+\includegraphics[width=0.32\textwidth]{figs/glitch-banding.jpg}\hfill
+\includegraphics[width=0.32\textwidth]{figs/glitch-desktop.jpg}
+\caption{The replacement panel with the VBIOS spread spectrum applied, photographed and rectified to the panel's 16:9 frame. Left: text console, top lines faintly visible (blurred). Centre: the same console, image lost under mottling and horizontal banding. Right: desktop session, top bar barely visible (blurred).}\label{fig:glitch}
+\end{figure*}
+This report concerns the AMD RV730 graphics processor (Mobility Radeon HD~4670, display engine DCE3) under the Linux \code{radeon} driver, as integrated in a Dell Studio XPS~1645 (2009) with an Intel PM55 chipset. The faults arise where the GPU meets the platform: its video BIOS, the chipset's PCIe root port and the laptop's firmware and embedded controller. The machine studied here shipped with a Core i7-720QM, 4\,GB of memory and a 1920$\times$1080 panel; it has since been upgraded to a Core i7-940XM and 16\,GB, and its panel, after physical damage, was replaced by a 16.0'' 1366$\times$768 unit (Table~\ref{tab:platform}). Under Windows the machine is stable. Under Arch Linux with the in-tree \code{radeon} driver it shows two faults.
+
+\begin{table}[H]\centering\footnotesize\setlength\tabcolsep{3pt}
+\caption{Platform. Components changed from the shipped configuration are marked $\dagger$.}\label{tab:platform}
+\begin{tabular}{@{}ll@{}}\toprule
+Component & Detail\\\midrule
+CPU$^\dagger$ & Core i7-940XM (Clarksfield), 4C/8T, 2.13\,GHz; shipped i7-720QM\\
+Chipset & Intel PM55; GPU root port 8086:d138\\
+GPU & Mobility Radeon HD 4670 (RV730, DCE3), AtomBIOS\\
+Memory$^\dagger$ & $2\times8$\,GB DDR3-1066; shipped 4\,GB, rated 8\,GB\\
+Panel$^\dagger$ & 16.0'' 1366$\times$768 LVDS, 6\,bpc, single link; shipped 1920$\times$1080\\
+Firmware & Dell BIOS A13 (legacy BIOS, MBR boot)\\
+EC & keyboard and touchpad (i8042), fan, battery, ACPI EC\\
+OS & Arch Linux, \code{linux-lts} 6.18.51\\\bottomrule
+\end{tabular}\end{table}
+
+The first fault is deterministic: whenever \code{radeon} sets the display mode, the replacement panel shows coloured noise with the intended image faintly visible beneath it (\S\ref{sec:panel}). The second is probabilistic: in a fraction of boots the whole system stops, with no further output, and resets 20--40\,s later. Its rate depends strongly on boot timing and ranged from near zero to over 40\,\% (\S\ref{sec:freeze}).
+
+Neither fault could be diagnosed by inspection alone. The display fault required decoding firmware tables that the driver applies but does not log. The freeze leaves no record, so a candidate fix can only be judged by its effect on the freeze rate, which requires many boots per configuration. Each candidate was therefore stated as a hypothesis and tested under a fixed experimental design (\S\ref{sec:design}); more than ninety were tested, and most were refuted.
+
+The contributions are: (i) the diagnosis of the display corruption as a spread-spectrum mismatch, and a one-line driver change that removes it (\S\ref{sec:panel}); (ii) the characterisation of the freeze as a platform-wide stall with three boot-time triggers, established by intervention and by analysis of 110 recorded boots (\S\ref{sec:analysis}); (iii) a BIOS memory-typing defect that slows every boot and masks the triggers (\S\ref{sec:timing}); (iv) fixes that remove each trigger without disabling any power-management feature (\S\ref{sec:fixes}); and (v) a validation at the most demanding boot timing (\S\ref{sec:validation}).
+
+\section{The display corruption}\label{sec:panel}
+\subsection{Observations}
+The corruption appeared only on the replacement panel, and only once \code{radeon} had set the mode; the firmware text mode (\code{nomodeset}), the HDMI output and Windows were unaffected, and the corruption persisted with no display server running (\code{modetest}). Figure~\ref{fig:glitch} shows three instances. The fault therefore lay in the driver's programming of the internal panel's clock or link, from information that was valid for the original panel but not for the replacement.
+
+
+\subsection{Diagnosis}
+The panel's EDID was read correctly, and was byte-identical under Windows and Linux. The VBIOS panel table (\code{LVDS\_Info}) described the replacement panel exactly: 70.43\,MHz pixel clock, 1366$\times$768 active and 1486$\times$790 total. Its configuration byte, 0x4c, encodes single-link, 18-bit colour and temporal dithering, which is also correct; on this GPU the panel is driven through the UNIPHY transmitter, whose code path does not read that byte. The VBIOS sync polarity is the inverse of the EDID's; inverting it altered the corruption but did not remove it. An EDID override prevented the system from booting.
+
+The mode-setting path reads one further table, \code{PPLL\_SS\_Info}, which configures spread-spectrum clocking (SSC) on the GPU's pixel PLL. The driver does not log it, and it was decoded from the VBIOS image at byte level (Table~\ref{tab:ssinfo}). Its second entry, selected by the panel's identifier \code{ucSS\_Id}\,=\,0x01, specifies a 1.40\,\% centre spread, against a typical 0.5\,\% for laptop panels; on DCE3 hardware \code{radeon} applies the panel's spread from this entry alone.
+
+\begin{table}[H]\centering\scriptsize\setlength\tabcolsep{2pt}
+\caption{The two \code{PPLL\_SS\_Info} entries decoded from the VBIOS (8 bytes each, little-endian). Percentage in units of 0.01\,\%.}\label{tab:ssinfo}
+\begin{tabular}{@{}lll@{}}\toprule
+Field (byte) & Entry 0 (DisplayPort) & Entry 1 (panel)\\\midrule
+raw bytes & {\ttfamily 32\,00\,00\,01\,0d\,f1\,05\,06} & {\ttfamily 8c\,00\,01\,01\,06\,01\,02\,0c}\\
+percentage (0--1) & 0x0032 = 0.50\,\% & 0x008c = \textbf{1.40\,\%}\\
+type (2) & 0x00: down spread & 0x01: \textbf{centre spread}\\
+step, delay (3, 4) & 1, 13 & 1, 6\\
+identifier (5) & 0xF1 (DisplayPort) & \textbf{0x01} (panel)\\
+ref.\ divider, range (6, 7) & 5, 6 & 2, 12\\\bottomrule
+\end{tabular}\end{table}
+
+The entry reaches the hardware through the AtomBIOS command table that enables spread spectrum on the pixel PLL, which sets the enable bit in the PLL's spread-spectrum control register and programs the amount and step from the entry's fields. \code{radeon} exposes no parameter for any of this: the only control is the driver's lookup of the entry. A diagnostic build in which that lookup reported no entry left the enable bit clear, and removed the corruption on the first boot.
+
+\subsection{Spread-spectrum clocking}
+A display link carries a pixel clock of frequency $f_c$, here 70.43\,MHz, whose radiated emission concentrates at the harmonics $k f_c$ ($k\in\mathbb{N}$). Regulatory limits such as FCC Part~15 and CISPR~22 bound the peak emission within a resolution bandwidth $B$, typically 120\,kHz. Spread-spectrum clocking (SSC)~\cite{hardin1994} lowers that peak without changing the total power by modulating the clock frequency over a narrow range,
+\begin{equation}
+f(t)=f_c\left(1+\tfrac{\delta}{2}\,s(t)\right),\qquad s(t)\in[-1,1],\label{eq:ssc}
+\end{equation}
+for a centre spread of total width $\delta$, where $s$ is typically a triangle wave of a few tens of kilohertz. The $k$-th harmonic is then distributed over a band of width $k\delta f_c$, and its peak within $B$ falls by approximately
+\begin{equation}
+\Delta P_k \approx 10\log_{10}\!\frac{k\,\delta f_c}{B}\ \text{dB}\qquad (k\delta f_c\gg B).\label{eq:attn}
+\end{equation}
+The receiver bears the cost: the panel's timing controller recovers the pixel clock with a phase-locked loop that must follow the excursion $\pm\delta f_c/2$. A receiver designed for a smaller spread, or none, loses lock intermittently and samples pixel data at incorrect instants, which is consistent with the observed corruption. The GPU's pixel PLL generates the modulated clock from a 27\,MHz reference; the VBIOS specifies whether and how much to spread it.
+
+\subsection{Fix}
+With the remaining fields of the entry held fixed, the corruption persisted at spreads of 1.40\,\%, 1.00\,\% and 0.50\,\%, set through a temporary module parameter that rewrote the percentage field, and disappeared only at zero. Without the panel's datasheet the step, delay, range and reference divider could not be chosen with confidence, so the patch makes the lookup report no entry for internal-panel identifiers ($<\!0\text{xF0}$), leaving the DisplayPort entry unchanged. The driver then issues the command table with its disable argument, the enable bit is never set, and the pixel PLL produces an unmodulated 70.43\,MHz clock. By Equation~(\ref{eq:attn}) this forgoes about $10\log_{10}(0.014\times70.43\,\text{MHz}/120\,\text{kHz})\approx9$\,dB of peak-emission reduction at the fundamental; no interference has been observed. The change requires a rebuilt \code{radeon} module: initially from a full kernel source tree, and in the final form as an out-of-tree DKMS build of the \code{radeon} subtree against the installed kernel headers, repeated automatically on every kernel update.
+
+The VBIOS contains a single panel table and a single panel spread entry. The firmware therefore appears to update the panel table for the fitted panel but not the spread entry, whose 1.40\,\% presumably suited the original panel; the Windows driver evidently does not apply the VBIOS spread as given. Neither step has been confirmed by measurement.
+
+\section{The boot freeze}\label{sec:freeze}
+\subsection{Experimental design}\label{sec:design}
+The cause of the freeze could not be observed directly. Driver source, ACPI tables and firmware interfaces suggested hypotheses; instrumentation (\S\ref{sec:instr}) supported or refuted some of them; the decisive test of a hypothesis was to apply the corresponding change and measure the freeze rate. Because identical boots differ in outcome, each configuration requires many boots, and at about one minute per boot the number of boots per hypothesis is bounded.
+
+Each hypothesis was tested as a configuration (a boot-loader entry) at a stated boot timing. An unattended harness rebooted the machine repeatedly; in each boot it waited for the login screen, verified that the configuration under test was in effect, recorded the boot and rebooted. A boot with a journal record but no harness record was counted as a freeze; freezes reset the machine, so runs proceeded unsupervised. Room temperature and the heat accumulated by back-to-back boots could not be controlled and were monitored instead; freezes occurred from cold and at 50--81\,°C alike, and heat was rejected as a cause. Boot timing proved to be a strong modulating factor. Two timings are distinguished throughout: \emph{slow}, with all 16\,GB in use, and \emph{fast}, with the top 128\,MB excluded (\code{mem=17152M}); the reason is given in \S\ref{sec:timing}. The fast timing also corresponds to the machine as shipped.
+
+Boots are modelled as independent Bernoulli trials with per-boot freeze probability $p$. The probability of $n$ consecutive clean boots is
+\begin{equation}
+P(n\ \text{clean}\mid p)=(1-p)^{n},\label{eq:clean}
+\end{equation}
+so bounding $p$ below $p_0$ with confidence $1-\alpha$ requires
+\begin{equation}
+n\;\ge\;\frac{\ln\alpha}{\ln(1-p_0)}\label{eq:n}
+\end{equation}
+clean boots~\cite{hanley1983}. Given unremedied freeze rates of 10--40\,\% and the cost of each trial, the pass criterion was set at 30 consecutive clean boots: for $p_0=0.10$, Equation~(\ref{eq:clean}) gives $0.9^{30}\approx0.042$, so a pass rejects $p\ge0.10$ at the 5\,\% level, consistent with Equation~(\ref{eq:n}) ($n\ge29$). A pass does not establish $p=0$. Results are reported as failure rates with the number of boots $n$; after $k$ freezes the exact Clopper--Pearson interval~\cite{clopper1934} is used, whose upper limit for $k=0$ is $1-\alpha^{1/n}$ (9.5\,\% at $n=30$, 2.0\,\% at $n=150$). Configurations are compared with the two-sided Fisher exact test~\cite{fisher1935}. The harness stops a run at 30 clean boots, so $n$ is 30 plus the number of freezes, except where a run was stopped early or extended. Configurations are listed in \hyperref[app:configs]{Appendix~A}.
+
+\subsection{Instrumentation}\label{sec:instr}
+A freeze leaves no record: console output stops and the journal is not written to disk. Every method of recording the preceding events adds work to the boot, and in a timing-dependent fault that work can create or conceal the fault; such faults are known as Heisenbugs~\cite{gray1985}. Four recorders were used in turn. The systemd journal lost the final seconds, because it is not synchronised to disk before the freeze. A kernel built with \code{pstore} console support stored console output in reserved memory for recovery at the next boot; it required lock-ups to be converted into kernel panics, which changed how freezes ended, and it yielded the first captures of the backlight trigger (\S\ref{sec:triggers}). Network logging over Ethernet (\code{netconsole}) streamed kernel messages to a second machine; its freeze rate, \rate{32}{74}, did not differ significantly from the \rate{42}{52} measured without it ($p=0.27$). The final recorder used the kernel's persistent ring buffer~\cite{linuxtrace}, a trace instance in reserved memory that survives the warm reset after a freeze. It defines kernel probes on the \code{radeon} power-management, encoder, display-controller, backlight and AtomBIOS entry points, on the touchpad driver and on Dell SMBIOS calls, before any module loads; a driver patch adds a marker at the entry and exit of every AtomBIOS table carrying the processor's System Management Interrupt (SMI) count (MSR 0x34~\cite{intelsdm}). Its overhead is about 1\,µs per event, and the freeze rate was \rate{12}{34} both with and without it.
+
+The sensitivity to added work was itself measured: a 1\,ms delay after every AtomBIOS table raised the fast-timing freeze rate from \rate{42}{52} to \rate{67}{90} ($p=0.008$). Earlier recorder variants also interfered directly: an unbounded read of the saved buffer once prevented the boot from completing, and tracing every scheduler switch caused per-processor buffers to be lost at the moment of the freeze.
+
+\subsection{Initial hypothesis: GPU power-management features}
+The first hypotheses concerned three GPU power-management features: dynamic power management (DPM), which scales the GPU's clocks and voltages; PCIe Gen2, which raises the link from 2.5 to 5\,GT/s per lane; and Active State Power Management (ASPM), which places the link in the low-power states L0s and L1. Disabling DPM or PCIe Gen2 is a standard troubleshooting step for instability on older \code{radeon} hardware~\cite{archwikiati}, and the freeze resembled a stalled PCIe link. At the slow timing, disabling them lowered the freeze rate from \rate{91}{22} with no change, to \rate{38}{48} with \code{radeon.aspm=0}, \rate{17}{47} with DPM also disabled, and \rate{0}{51} with PCIe Gen2 disabled as well.
+
+The features were nevertheless not the cause. Disabling PCIe Gen2 alone left a fast-timing freeze rate of \rate{25}{40}, and the freezes that persisted had other triggers (\S\ref{sec:triggers}). The relevant factor was the moment at which DPM enabled the link-management features, not the features themselves: with their activation deferred until after the login screen, DPM, PCIe Gen2 and ASPM all remain enabled (\S\ref{sec:fixes}). Disabling them carries a real cost, described in \S\ref{sec:fixes}.
+
+\subsection{Analysis of recorded boots}\label{sec:analysis}
+The recorders produced 110 persistent traces and 359 boot journals. These were analysed for the state of each processor at the freeze, for the events that overlapped the driver's initialisation, and for differences between freezing and clean boots.
+
+\runin{Freeze signature} In every captured freeze all processors stopped within one timer tick of each other and timer interrupts ceased; no processor was executing a GPU register access. The GPU's root port has PCIe Completion Timeout disabled, so a request that is never completed is never aborted~\cite{pcie}, and an SMI places every processor in System Management Mode at once. A stall in an SMI handler or on an uncompleted PCIe transaction accounts for every observation. Neither is visible to the operating system, so this interpretation is inferred.
+
+\subsection{Triggers}\label{sec:triggers}
+The analysis identified three moments of boot at which GPU or PCIe-link activity coincides with firmware or embedded-controller (EC) activity, each associated with a distinct class of freeze: the restoration of the backlight by firmware, the renegotiation of the PCIe link driven by DPM, and the probe of the PS/2 touchpad.
+
+\runin{Firmware backlight} systemd restores the ACPI backlight about 30\,ms after \code{radeon} completes initialisation. The panel's \code{\_BCM} method~\cite{acpi} acquires the EC lock and writes the software-SMI port while \code{radeon} is still sequencing the panel encoder. All four early \code{pstore} captures ended as this restore began. With \code{radeon} driving the backlight directly (\code{acpi\_backlight=native}), the firmware method is not invoked at boot, and the fast-timing freeze rate fell from \rate{42}{52} to \rate{12}{34} ($p=0.004$), both measured without network logging.
+
+\runin{DPM link management} During DPM initialisation \code{radeon} enables GPU-side ASPM and dynamic PCIe Gen2 switching. The link then renegotiates its speed or width 234--438 times during boot (median 329), each change raising a PCIe bandwidth-notification interrupt. Linux has serviced these interrupts since version 6.13, and disables them on the older Intel P45 chipset because they hung its boot~\cite{p45bwctrl}. Freezes in this class occurred 9--47\,ms after a link change, during driver initialisation and panel set-up (Figure~\ref{fig:timeline}).
+
+\begin{figure}[H]\centering
+\includegraphics[width=\columnwidth]{figs/boot_timeline.pdf}
+\caption{Boot timeline, median of 30 clean boots per configuration. Without deferral (C3) the PCIe link renegotiates from DPM initialisation to beyond the login screen; with deferral (C6) it begins after the login screen is drawn. Hatched bars: approximate burst duration of 9\,s (median of measured bursts).}\label{fig:timeline}
+\end{figure}
+
+\runin{Touchpad probe} The remaining early freezes coincided with the first 0.1--0.2\,s of \code{radeon} initialisation overlapping the probe of the PS/2 touchpad, a device emulated by the EC. A boot is termed \emph{gated} when \code{radeon} is loaded only after the touchpad has registered, and \emph{ungated} otherwise. In ungated clean boots, touchpad interrupts fell within \code{radeon}'s early initialisation in \rate{77}{52}; in gated boots, in \rate{0}{52}. Gating also shortened that initialisation from a median of 188\,ms to 77\,ms (permutation test, $p<0.0002$), because \code{radeon} no longer started during the densest phase of device probing; the two effects cannot be separated. Freezes of this class occurred in \rate{4.5}{66} of ungated boots and \rate{0}{60} of gated boots. In two of the three, the processor that services all touchpad interrupts lost its trace buffer mid-write (\rate{67}{3}, against \rate{10}{105} of surviving boots; $p=0.038$), which implicates the EC; however, two of the three ended before \code{radeon} had enabled the PCI device, and the mechanism remains unidentified.
+
+\runin{Empty DisplayPort connector} An earlier contributor was the unused DisplayPort connector, which \code{radeon} probed with about 300 failing auxiliary-channel (AUX) transactions per boot; every capture from that period ended within this burst. Reporting the connector as disconnected while its hot-plug signal is low removed it.
+
+No other event class distinguished freezing from clean boots (all Fisher $p\ge0.26$). With deferral, link changes before the login screen fell from a median of 329 per boot to 8; after the deferred step they resume for about 9\,s and stop.
+
+\subsection{Boot timing: uncached memory}\label{sec:timing}
+The x86 processor describes the cacheability of physical memory with eight variable memory-type range registers (MTRRs)~\cite{intelsdm}. Covering 16\,GB with power-of-two ranges requires all eight. BIOS A13 assigns one to a write-protected 2\,MB flash window at 0xFFE00000, so the 128\,MB range at 0x430000000 receives none and remains uncached; with the shipped 4\,GB or the rated 8\,GB the problem does not arise. Linux normally removes such memory from use, but since 2008 it omits this step for any layout containing memory types other than write-back and uncached~\cite{trim2008}, which includes write-protect. Every boot is consequently slower, and when Kernel Address Space Layout Randomisation (KASLR) places the kernel in the uncached range, the boot proceeds at roughly one thousandth of normal speed. Excluding the range with \code{mem=17152M} removes both effects, at the cost of 128\,MB. It also makes \code{nokaslr}, which disabled KASLR during most of the validation, unnecessary, since the kernel can no longer be placed in the excluded range; a validation run with KASLR enabled confirmed this (\S\ref{sec:validation}).
+
+The uncached range does not cause the freezes, but it conceals them. With network logging in both cases, the freeze rate was \rate{0}{30} at the slow timing and \rate{32}{74} at the fast timing ($p=0.0002$): the slower boot delayed \code{radeon} beyond the moments at which the triggers act. All validation was therefore performed at the fast timing.
+
+\subsection{Ubuntu}
+Stock Ubuntu completed 30 clean boots in an early test at the slow timing, which suggested a fault specific to Arch. Arch reaches the driver sooner, through a lighter initramfs and early user space, and so exposes the triggers; Ubuntu's slower start delays both the driver and the backlight restoration and conceals them. At the fast timing stock Ubuntu froze in \rate{83}{6} of boots, as hangs that did not reset; a synchronously written kernel log placed one at about 1\,s after \code{radeon} initialisation, with the link renegotiating and the firmware backlight restoration due. Other distributions on this machine are exposed to the same triggers at the same timing.
+
+\section{Fixes}\label{sec:fixes}
+The driver changes are four patches applied to the \code{radeon} source and rebuilt by DKMS for every installed kernel; the remaining changes are kernel command-line parameters and systemd units. No feature is disabled: DPM scales clocks and voltages from the start of boot, and ASPM and PCIe Gen2 switching are applied as in the unmodified driver, after the login screen.
+
+\begin{table}[H]\centering\footnotesize\setlength\tabcolsep{3pt}
+\caption{Shipped fixes and their cost.}\label{tab:fixes}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.29\columnwidth}>{\raggedright\arraybackslash}p{0.42\columnwidth}>{\raggedright\arraybackslash}p{0.23\columnwidth}@{}}\toprule
+Fix & Mechanism & Cost\\\midrule
+Panel spread spectrum (patch 01) & no SSC on internal-panel PLLs & $\approx$9\,dB less EMI margin at $f_c$\\
+Empty DisplayPort (patch 02) & no AUX traffic while hot-plug is low & none\\
+Backlight parent (patch 03) & native backlight registered under the GPU device & none\\
+Deferred link power management (patch 04) & ASPM and PCIe Gen2 switching applied after the login screen & applied $\approx$2\,s after the login screen\\
+\code{acpi\_backlight=native} & firmware backlight method not invoked at boot & none\\
+Load ordering & \code{radeon} loaded after udev settles and the touchpad registers & $<$0.2\,s\\
+\code{mem=17152M} & uncached range excluded & 128\,MB\\\bottomrule
+\end{tabular}\end{table}
+
+Table~\ref{tab:fixes} lists the shipped fixes and their cost. Of the alternatives, disabling DPM (\code{radeon.dpm=0}) also prevents the link-class freezes, \rate{0}{30} with the touchpad gate, but holds the idle GPU at 675\,MHz and 1.20\,V instead of 220\,MHz and 0.90\,V, roughly five times the idle power and about 10\,°C higher on a heatsink shared with the processor; it was rejected. Loading \code{radeon} after all other boot activity was also rejected: it delays the login screen by 6--7\,s and leaves the firmware and device interrupts that continue throughout boot.
+
+\section{Validation}\label{sec:validation}
+At the fast timing the shipped configuration (C7), its immediate predecessor with KASLR disabled (C6) and the DPM-disabled variant (C5) recorded \rate{0}{150} over five runs, against \rate{12}{34} for the native-backlight baseline C3 ($p=0.001$); the 95\,\% upper bound on the freeze rate is 2.0\,\% (Figure~\ref{fig:rates}). The runs with DPM enabled (C6, C7) give \rate{0}{90}, with an upper bound of 3.3\,\%. In the final two runs the harness also forced a console switch and a framebuffer blank and unblank at a random point 0--6\,s after link management was applied, so that mode changes coincided with the link renegotiation; the link was renegotiating during these changes in all but three of the 60 boots, in which it did not renegotiate at all, and no boot froze. More than 10\,h of interactive use with link management active produced no GPU ring, fence or lock-up errors and no PCIe errors.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\columnwidth]{figs/freeze_rates.pdf}
+\caption{Per-boot freeze rate with exact 95\,\% confidence intervals. Filled markers: fixed configurations. All runs at the fast timing except C1; U is stock Ubuntu. Configurations are defined in Appendix~A.}\label{fig:rates}
+\end{figure}
+
+\section{Refuted hypotheses}
+The following were tested and rejected, with freeze rates at the timing stated in the experiment catalogue: loading \code{radeon} after all other activity (\rate{14}{7}); loading it after \code{udevadm settle} alone (\rate{6}{32}); an Ubuntu-style initramfs (three consecutive freezes); limiting processor idle states (\rate{80}{5}); disabling PCIe Gen2 or ASPM outright (\rate{25}{40}); the 1\,ms AtomBIOS delay (\rate{67}{90}); loading the Wi-Fi driver late (\rate{33}{45}); excluding suspect device drivers (\rate{45}{20}); removing the boot splash (\rate{19}{37}); a contaminated installation, refuted by a clean reinstallation that also froze; and heat. Each is documented in the repository with its exact configuration.
+
+\section{Limitations}
+The mechanism of the touchpad-class freeze is not identified, and the account of the stall in terms of SMM is inferred, since firmware execution is not observable from the operating system. The explanation of why Windows is unaffected by the spread-spectrum setting is likewise inferred. Statements about other RV730 systems, and about other Studio XPS~1645 machines, rest on mechanism and timing, not on measurement; the driver fixes are specific to the RV730 code paths, while the triggers depend on the platform. The boots of a run are treated as independent although they occur in sequence, and with more than ninety hypotheses tested some apparent effects may be due to chance; the shipped configuration was therefore replicated. The fixes were validated on \code{linux-lts} 6.18, and later kernels require the patches to apply unchanged, which an update check verifies. This preprint will be finalised after a clean reinstallation from the repository has passed the same validation.
+
+\section{Reproduction}
+The repository, {\small\url{https://\repo}}, contains the DKMS package and patches, the systemd units and kernel parameters, installation and verification scripts, the harness, recorder and statistical tools used here, the catalogue of every experiment with its result, and the data and scripts for every figure.
+
+\section*{Acknowledgements and AI disclosure}
+The work was carried out intermittently over approximately ten months. Generative AI was used across the span of the project: Anthropic Claude Opus 4.7, 4.8, 5 and 5.5; OpenAI GPT-5.5 (ChatGPT); and Google Gemini~3 Flash. All experiments were run on the physical machine, all results were checked against the raw logs, and the author takes full responsibility for the content.
+
+\begin{thebibliography}{12}
+\bibitem{hardin1994} K.~B. Hardin, J.~T. Fessler and D.~R. Bush, ``Spread spectrum clock generation for the reduction of radiated emissions,'' in \emph{Proc.\ IEEE Int.\ Symp.\ Electromagnetic Compatibility}, 1994, pp.~227--231. \url{https://doi.org/10.1109/ISEMC.1994.385656}
+\bibitem{hanley1983} J.~A. Hanley and A.~Lippman-Hand, ``If nothing goes wrong, is everything all right? Interpreting zero numerators,'' \emph{JAMA}, 249(13):1743--1745, 1983. \url{https://doi.org/10.1001/jama.1983.03330370053031}
+\bibitem{clopper1934} C.~J. Clopper and E.~S. Pearson, ``The use of confidence or fiducial limits illustrated in the case of the binomial,'' \emph{Biometrika}, 26(4):404--413, 1934. \url{https://doi.org/10.1093/biomet/26.4.404}
+\bibitem{fisher1935} R.~A. Fisher, \emph{The Design of Experiments}. Edinburgh: Oliver \& Boyd, 1935.
+\bibitem{gray1985} J.~Gray, ``Why do computers stop and what can be done about it?,'' Tandem Computers, Technical Report 85.7, 1985.
+\bibitem{linuxtrace} The Linux kernel documentation, ``Using the tracer for debugging'' (persistent ring buffer, \code{reserve\_mem}). \url{https://docs.kernel.org/trace/debugging.html}
+\bibitem{intelsdm} Intel Corporation, \emph{Intel 64 and IA-32 Architectures Software Developer's Manual}, Vol.~3: memory type range registers; \code{MSR\_SMI\_COUNT} (0x34). \url{https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html}
+\bibitem{archwikiati} ArchWiki, ``ATI'' (troubleshooting: \code{radeon.dpm}, \code{radeon.pcie\_gen2}). \url{https://wiki.archlinux.org/title/ATI}
+\bibitem{pcie} PCI-SIG, \emph{PCI Express Base Specification}, Device Control 2 register: Completion Timeout Disable. \url{https://pcisig.com/specifications}
+\bibitem{acpi} UEFI Forum, \emph{Advanced Configuration and Power Interface Specification}, Appendix B: video extensions (\code{\_BCM}). \url{https://uefi.org/specifications}
+\bibitem{p45bwctrl} Linux kernel commit 46a9f70e93ef, ``PCI/bwctrl: Disable BW controller on Intel P45 using a quirk,'' 2026. \url{https://git.kernel.org/linus/46a9f70e93ef}
+\bibitem{trim2008} Linux kernel commit 42651f15824d, ``x86: fix trimming e820 with MTRR holes,'' 2008. \url{https://git.kernel.org/linus/42651f15824d}
+\end{thebibliography}
+
+\section*{Appendix A. Configurations}\phantomsection\label{app:configs}
+All configurations include the spread-spectrum and DisplayPort patches and load \code{radeon} after udev; C1--C6 also include \code{nokaslr}; ``fast'' adds \code{mem=17152M}.
+
+\begin{table}[H]\centering\footnotesize\setlength\tabcolsep{3pt}
+\caption{Configurations and freeze rates.}\label{tab:configs}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{0.52\columnwidth}lr@{}}\toprule
+ID & Configuration & Timing & Freeze rate\\\midrule
+C1 & firmware backlight, network logging & slow & \rate{0}{30}\\
+C2 & firmware backlight, network logging & fast & \rate{32}{74}\\
+ & \quad same, no logging & fast & \rate{42}{52}\\
+C3 & native backlight (+ patch 03) & fast & \rate{12}{34}\\
+ & \quad same, persistent recorder & fast & \rate{12}{34}\\
+C4 & C3 + \code{radeon.dpm=0}, recorder & fast & \rate{6}{32}\\
+C5 & C3 + \code{radeon.dpm=0} + touchpad gate, recorder & fast & \rate{0}{30}\\
+ & \quad same, no recorder & fast & \rate{0}{30}\\
+C6 & C3 + deferred link PM + touchpad gate, recorder & fast & \rate{0}{30}\\
+ & \quad same, no recorder, forced mode changes & fast & \rate{0}{30}\\
+C7 & C6 with KASLR enabled (shipped), forced mode changes & fast & \rate{0}{30}\\
+U & stock Ubuntu 26.04 (Linux 7.0) & fast & \rate{83}{6}\\\bottomrule
+\end{tabular}\end{table}
+\end{document}

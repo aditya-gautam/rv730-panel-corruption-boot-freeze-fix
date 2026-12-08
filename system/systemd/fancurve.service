@@ -1,0 +1,14 @@
+[Unit]
+# OPTIONAL. Linux-side fan curve (sbin/fancurve.sh) for when the EC runs the fan at full speed all
+# the time. Starts only after the login screen and the deferred link-PM step, so boot is untouched.
+# If it stops for any reason it leaves the fan at full speed.
+Description=Fan curve via Dell SMM (optional)
+After=display-manager.service radeon-linkpm-late.service
+
+[Service]
+ExecStartPre=/bin/sleep 20
+ExecStart=/usr/local/sbin/fancurve.sh
+Restart=on-failure
+
+[Install]
+WantedBy=graphical.target

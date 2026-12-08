@@ -1,0 +1,13 @@
+[Unit]
+Description=Load radeon once udev has finished initializing all devices
+After=systemd-udev-trigger.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/udevadm settle --timeout=120
+ExecStart=/usr/bin/modprobe radeon
+
+[Install]
+WantedBy=multi-user.target

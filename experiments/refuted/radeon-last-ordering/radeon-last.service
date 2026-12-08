@@ -1,0 +1,16 @@
+[Unit]
+Description=Load radeon LAST: after all multi-user services have started (ordering test)
+# test-only: active when the cmdline carries the custom token radeon_last
+ConditionKernelCommandLine=radeon_last
+After=multi-user.target systemd-udev-trigger.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/udevadm settle --timeout=120
+ExecStart=/usr/bin/modprobe radeon
+
+[Install]
+# NOT multi-user.target: targets order themselves After= their wanted units, which would deadlock
+WantedBy=graphical.target

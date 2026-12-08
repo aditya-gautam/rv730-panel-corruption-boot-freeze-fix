@@ -1,0 +1,15 @@
+[Unit]
+Description=Test-only: load the broadcom-wl Wi-Fi driver AFTER the display manager is up (cmdline token wl_late)
+# Pairs with modprobe.blacklist=...,wl on the same cmdline (stops udev coldplug autoloading wl during radeon bring-up).
+# An explicit 'modprobe wl' ignores the cmdline blacklist, exactly as radeon-after-udev does for radeon.
+ConditionKernelCommandLine=wl_late
+After=display-manager.service radeon-after-udev.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sleep 8
+ExecStart=/usr/bin/modprobe wl
+
+[Install]
+WantedBy=graphical.target

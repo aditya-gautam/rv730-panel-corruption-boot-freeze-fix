@@ -1,0 +1,2 @@
+# /etc/default/grub (V2, 30/30 at fast timing). Needs radeon-after-udev.service + the touchpad gate drop-in.
+GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet modprobe.blacklist=radeon,amdgpu nokaslr acpi_backlight=native radeon.dpm=0 radeon_after_touchpad mem=17152M"

@@ -1,0 +1,11 @@
+# Kernel command line for /etc/default/grub (GRUB_CMDLINE_LINUX_DEFAULT). Every token is required.
+# Validated: 0 % freezes (n = 30) at this exact setting; 0 % (n = 150) pooled with its predecessors (docs/validation.md).
+#
+#   loglevel=3 quiet                  usual Arch defaults
+#   modprobe.blacklist=radeon,amdgpu  udev must NOT autoload radeon; radeon-after-udev.service loads it later
+#   acpi_backlight=native             radeon drives the backlight itself; keeps the firmware (_BCM -> SMI) path out of boot
+#   radeon.defer_linkpm=1             DPM on from boot, but PCIe link power management only after the login screen
+#   radeon_after_touchpad             turns on the touchpad gate (wait-touchpad.sh)
+#   mem=17152M                        cuts the BIOS-uncached top 128 MB of RAM (needed with 16 GB; harmless otherwise, see docs).
+#                                     With the strip gone, KASLR cannot put the kernel there, so nokaslr is NOT needed.
+loglevel=3 quiet modprobe.blacklist=radeon,amdgpu acpi_backlight=native radeon.defer_linkpm=1 radeon_after_touchpad mem=17152M

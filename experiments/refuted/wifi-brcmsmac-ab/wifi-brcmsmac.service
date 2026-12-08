@@ -1,0 +1,15 @@
+[Unit]
+Description=Test-only: use the old brcmsmac Wi-Fi driver this boot (cmdline token wifi_brcmsmac)
+# /run/modprobe.d/<same name> overrides /usr/lib/modprobe.d/broadcom-wl-dkms.conf (which blacklists bcma/brcmsmac),
+# so udev coldplug autoloads bcma->brcmsmac at the normal point in boot, exactly as before broadcom-wl was installed.
+ConditionKernelCommandLine=wifi_brcmsmac
+DefaultDependencies=no
+Before=systemd-udevd.service systemd-udev-trigger.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'mkdir -p /run/modprobe.d && echo "blacklist wl   # test boot: wifi_brcmsmac" > /run/modprobe.d/broadcom-wl-dkms.conf'
+
+[Install]
+WantedBy=sysinit.target

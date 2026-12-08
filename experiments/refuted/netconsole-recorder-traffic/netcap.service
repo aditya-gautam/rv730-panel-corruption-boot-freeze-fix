@@ -1,0 +1,14 @@
+[Unit]
+Description=netcap: kernel log to the capture host over direct ethernet (only with 'netcap' on cmdline)
+ConditionKernelCommandLine=netcap
+DefaultDependencies=no
+After=systemd-modules-load.service local-fs.target
+Before=sysinit.target radeon-after-udev.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/netcap-start.sh
+
+[Install]
+WantedBy=sysinit.target

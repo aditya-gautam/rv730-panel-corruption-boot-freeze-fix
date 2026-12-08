@@ -1,0 +1,15 @@
+[Unit]
+Description=Boot-freeze flight recorder, step 1: define probes before any module loads (test entry only)
+DefaultDependencies=no
+ConditionKernelCommandLine=tracecap
+Wants=sys-kernel-tracing.mount
+After=sys-kernel-tracing.mount
+Before=systemd-modules-load.service systemd-udev-trigger.service sysinit.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=40
+ExecStart=/usr/local/sbin/trace-arm.sh define
+
+[Install]
+WantedBy=sysinit.target

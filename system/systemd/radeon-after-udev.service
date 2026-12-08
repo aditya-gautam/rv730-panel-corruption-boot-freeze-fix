@@ -1,0 +1,16 @@
+[Unit]
+# Loads radeon from user space, AFTER udev has finished the coldplug, instead of letting udev load
+# it in the middle of the device-probe storm. Needs modprobe.blacklist=radeon,amdgpu on the kernel
+# cmdline so udev does not autoload it first. Part of the boot-freeze fix (docs/how-it-works.md).
+Description=Load radeon once udev has initialised all devices
+After=systemd-udev-trigger.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/udevadm settle --timeout=120
+ExecStart=/usr/bin/modprobe radeon
+
+[Install]
+WantedBy=multi-user.target

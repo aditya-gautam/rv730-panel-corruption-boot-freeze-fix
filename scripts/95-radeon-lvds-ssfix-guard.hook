@@ -1,0 +1,15 @@
+# Runs after the DKMS install hook (70-dkms-install.hook) whenever a kernel or its headers change.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = linux
+Target = linux-lts
+Target = linux-headers
+Target = linux-lts-headers
+Target = dkms
+
+[Action]
+Description = Checking every kernel has the patched radeon module (radeon-lvds-ssfix)...
+When = PostTransaction
+Exec = /usr/local/sbin/radeon-lvds-ssfix-guard

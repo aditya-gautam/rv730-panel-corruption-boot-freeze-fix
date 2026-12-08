@@ -1,0 +1,9 @@
+[Unit]
+Description=Boot-loop add-on: force display mode changes inside the post-login PCIe link-PM burst
+ConditionPathExists=/var/lib/bootloop/modeset-stress
+After=display-manager.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bootloop-modeset-stress.sh
+[Install]
+WantedBy=graphical.target

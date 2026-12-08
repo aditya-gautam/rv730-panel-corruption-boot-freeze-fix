@@ -1,0 +1,12 @@
+[Unit]
+Description=Temperature-driven CPU frequency cap (bursts turbo, sustained load throttled)
+After=systemd-modules-load.service
+
+[Service]
+Type=simple
+Environment=HOT=78 COOL=70 PERIOD=5
+ExecStart=/usr/local/sbin/thermal-guard.sh
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

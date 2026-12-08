@@ -1,0 +1,7 @@
+# Units masked (systemctl mask <unit>) by scripts/install.sh, with the reason.
+systemd-backlight@backlight:radeon_bl0.service   # do not restore radeon's native backlight at boot (tested configuration; KDE sets brightness itself)
+sleep.target                                     # suspend/resume hangs on this machine (resume never returns with broadcom-wl)
+suspend.target
+hibernate.target
+hybrid-sleep.target
+suspend-then-hibernate.target

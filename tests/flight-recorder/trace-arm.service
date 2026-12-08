@@ -1,0 +1,14 @@
+[Unit]
+Description=Boot-freeze flight recorder, step 2: bounded save of previous boot + arm (test entry only)
+DefaultDependencies=no
+ConditionKernelCommandLine=tracecap
+After=local-fs.target trace-define.service
+Before=radeon-after-udev.service sysinit.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=45
+ExecStart=/usr/local/sbin/trace-arm.sh save-arm
+
+[Install]
+WantedBy=sysinit.target

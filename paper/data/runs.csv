@@ -1,0 +1,12 @@
+id,label,group,timing,frozen,total
+C1,firmware backlight,before,slow,0,30
+C2,firmware backlight,before,fast,22,52
+C3,native backlight,before,fast,4,34
+C3r,native backlight (recorder),before,fast,4,34
+C4,C3 + radeon.dpm=0 (recorder),partial,fast,2,32
+C5r,C3 + dpm=0 + touchpad gate (recorder),fixed,fast,0,30
+C5,C3 + dpm=0 + touchpad gate,fixed,fast,0,30
+C6r,deferred link PM + gate (recorder),fixed,fast,0,30
+C6,C6 + forced display changes,fixed,fast,0,30
+C7,shipped (KASLR on) + forced display changes,fixed,fast,0,30
+U,stock Ubuntu,before,fast,5,6

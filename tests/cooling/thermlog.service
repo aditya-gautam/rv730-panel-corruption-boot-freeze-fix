@@ -1,0 +1,8 @@
+[Unit]
+Description=1 Hz read-only thermal/EC logger
+After=local-fs.target
+[Service]
+ExecStart=/usr/local/sbin/thermlog.sh
+Nice=10
+[Install]
+WantedBy=multi-user.target

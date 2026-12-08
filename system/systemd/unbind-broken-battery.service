@@ -1,0 +1,19 @@
+[Unit]
+# Only while the battery's gas gauge is dead (energy_full=0, energy_now=0, voltage_now=0).
+# upower then computes 0 %, hits its critical action and REQUESTS SUSPEND through logind, which on
+# this machine hangs on resume. AllowRiskyCriticalPowerAction=false does not help (suspend is not
+# "risky"), and this upower version ignores UPOWER_IGNORE. Unbinding the ACPI battery makes BAT0
+# disappear, so upower sees an AC-only machine. Remove this unit once a working pack is fitted.
+Description=Unbind broken ACPI battery (prevents false upower critical-suspend)
+DefaultDependencies=no
+After=sysinit.target
+Before=upower.service basic.target multi-user.target
+ConditionPathExists=/sys/bus/acpi/drivers/battery/PNP0C0A:00
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "echo PNP0C0A:00 > /sys/bus/acpi/drivers/battery/unbind"
+
+[Install]
+WantedBy=multi-user.target
